@@ -1,0 +1,140 @@
+#!/bin/bash
+
+# Initialize default variables
+DNF_CMD="install"
+DNF_FLAGS="-y"
+PACKAGES=""
+SYNC_MODE=false
+UPGRADE_MODE=false
+PRETEND_MODE=false
+ASK_MODE=false
+HELP_MODE=false
+
+if [ $# -eq 0 ]; then
+    HELP_MODE=true
+fi
+
+# Parse Gentoo arguments
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --help)
+            HELP_MODE=true
+            shift
+            ;;
+        --sync)
+            SYNC_MODE=true
+            shift
+            ;;
+        -a|--ask)
+            ASK_MODE=true
+            shift
+            ;;
+        -q|--quiet)
+            DNF_FLAGS="$DNF_FLAGS -q"
+            shift
+            ;;
+        -s|--search)
+            DNF_CMD="search"
+            shift
+            ;;
+        -C|--unmerge)
+            DNF_CMD="remove"
+            # remove might also need -y to skip confirmation in dnf
+            DNF_FLAGS="$DNF_FLAGS -y"
+            shift
+            ;;
+        -u|--update)
+            UPGRADE_MODE=true
+            shift
+            ;;
+        -p|--pretend)
+            PRETEND_MODE=true
+            shift
+            ;;
+        @world)
+            UPGRADE_MODE=true
+            shift
+            ;;
+        -v|--verbose|-N|--newuse|-D|--deep)
+            shift
+            ;;
+        -*)
+            # Handle combined flags (e.g., -auvp)
+            if [[ "$1" == *q* ]]; then DNF_FLAGS="$DNF_FLAGS -q"; fi
+            if [[ "$1" == *C* ]]; then DNF_CMD="remove"; DNF_FLAGS="$DNF_FLAGS -y"; fi
+            if [[ "$1" == *s* ]]; then DNF_CMD="search"; fi
+            if [[ "$1" == *u* ]]; then UPGRADE_MODE=true; fi
+            if [[ "$1" == *p* ]]; then PRETEND_MODE=true; fi
+            if [[ "$1" == *a* ]]; then ASK_MODE=true; fi
+            if [[ "$1" == *h* ]]; then HELP_MODE=true; fi
+            shift
+            ;;
+        *)
+            # Clean category prefix if it contains a slash (e.g., sys-apps/sudo -> sudo)
+            CLEAN_PKG="$1"
+            if [[ "$1" == */* ]]; then
+                CLEAN_PKG="${1#*/}"
+            fi
+            PACKAGES="$PACKAGES $CLEAN_PKG"
+            shift
+            ;;
+    esac
+done
+
+# Show Help Menu (Gentoo style)
+if [ "$HELP_MODE" = true ]; then
+    echo "Usage: emerge [options] [package]"
+    echo ""
+    echo "Options:"
+    echo "  -a, --ask          Prompt before performing any actions"
+    echo "  -p, --pretend      Does not actually install/remove, just show what would happen"
+    echo "  -s, --search       Search package databases for matches"
+    echo "  -u, --update       Update packages (use @world for full system update)"
+    echo "  -C, --unmerge      Remove specified packages"
+    echo "  --sync             Check for repository updates"
+    echo "  -q, --quiet        Quiet output"
+    echo "  --help             Display this help message"
+    exit 0
+fi
+
+# Check for Root Permissions if needed (Gentoo style warning)
+if [ "$EUID" -ne 0 ] && [ "$DNF_CMD" != "search" ] && [ "$PRETEND_MODE" = false ]; then
+    echo "emerge: no root permissions found (SUDO recommended)"
+fi
+
+# Apply pretend mode flag if requested (overrides -y if pretend is active)
+if [ "$PRETEND_MODE" = true ] && [ "$DNF_CMD" != "search" ]; then
+    # Remove -y if present and set --assumeno
+    DNF_FLAGS="${DNF_FLAGS//-y/}"
+    DNF_FLAGS="$DNF_FLAGS --assumeno"
+fi
+
+# Execute sync mode
+if [ "$SYNC_MODE" = true ]; then
+    echo ">>> Syncing repositories..."
+    sudo dnf check-update
+    exit 0
+fi
+
+# Gentoo-like --ask confirmation prompt
+if [ "$ASK_MODE" = true ] && [ "$PRETEND_MODE" = false ]; then
+    echo "These are the packages that would be merged, in order:"
+    echo "$PACKAGES"
+    echo ""
+    read -p "Do you want to install these packages? [Yes/No] " -n 1 -r
+    echo ""
+    if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+        echo "Aborted by user."
+        exit 1
+    fi
+fi
+
+# Execute upgrade or standard command
+if [ "$UPGRADE_MODE" = true ] && [ "$DNF_CMD" = "install" ]; then
+    echo ">>> Updating packages (world)..."
+    sudo dnf upgrade $DNF_FLAGS $PACKAGES
+elif [ "$DNF_CMD" = "search" ]; then
+    dnf search $DNF_FLAGS $PACKAGES
+else
+    sudo dnf $DNF_CMD $DNF_FLAGS $PACKAGES
+fi
